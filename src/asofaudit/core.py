@@ -40,10 +40,15 @@ def instant(value):
     # datetime permits offsets with minute components >=60; reject those aliases.
     if value[-1] != "Z" and (int(value[-5:-3]) > 23 or int(value[-2:]) > 59):
         raise AuditError("invalid timestamp offset")
+    # Python 3.9/3.10 accept only three or six fractional digits. Pad the
+    # already validated 1-6 digit grammar, without rounding or float conversion.
+    normalized = value[:-1] + "+00:00" if value[-1] == "Z" else value
+    if normalized[19] == ".":
+        clock, offset = normalized[:-6], normalized[-6:]
+        whole, fraction = clock.split(".")
+        normalized = whole + "." + fraction.ljust(6, "0") + offset
     try:
-        dt = datetime.fromisoformat(
-            value[:-1] + "+00:00" if value[-1] == "Z" else value
-        )
+        dt = datetime.fromisoformat(normalized)
         delta = dt.astimezone(timezone.utc) - _EPOCH
     except (ValueError, OverflowError) as exc:
         raise AuditError("invalid or out-of-range timestamp") from exc
