@@ -57,7 +57,9 @@ Timestamps must have exactly the form `YYYY-MM-DDTHH:MM:SS[.ffffff](Z|+HH:MM|-HH
 Fractions have 1-6 digits. Four-digit years 0001-9999, valid dates, seconds 00-59,
 hours 00-23, and explicit offsets are required. No naive times, leap seconds,
 24:00:00, timezone names, DST inference, or sub-microsecond rounding. All comparisons
-use integer UTC microseconds, including dates before 1970.
+use integer UTC microseconds, including dates before 1970. Fractional seconds
+with 1-6 digits are padded exactly to microseconds on all supported Python
+versions, including 3.9 and 3.10; no precision is rounded or truncated.
 
 ## Declared selection policy
 
