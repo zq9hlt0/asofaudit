@@ -54,6 +54,6 @@ The same Feast page was fetched again November 14. Its example places
 This motivates auditing differing declared ages together. asofaudit's mapping is
 per exact caller feature name, not a feature-view importer; no complete Feast
 semantic equivalence is claimed. See issue
-https://github.com/anishpentyala/asofaudit/issues/3 for the proposed policy before
+https://github.com/zq9hlt0/asofaudit/issues/3 for the proposed policy before
 implementation. Tests independently enumerate eligible versions with each
 feature's age and check the complete report and failure behavior.
