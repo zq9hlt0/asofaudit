@@ -55,6 +55,31 @@ def instant(value):
     return (delta.days * 86400 + delta.seconds) * 1000000 + delta.microseconds
 
 
+def _column_instant(value, column):
+    try:
+        return instant(value)
+    except AuditError as exc:
+        raise AuditError("%s: %s" % (column, exc)) from exc
+
+
+def _record_error(kind, number, exc):
+    """Say where a bad record is, without repeating any of its contents."""
+    text = str(exc)
+    if isinstance(exc, sqlite3.IntegrityError):
+        if "history.version" in text:
+            text = "version_id repeats an earlier record"
+        elif kind == "history":
+            text = (
+                "entity_id, feature, event_at and known_at repeat an earlier "
+                "record (times compared in UTC)"
+            )
+        elif kind == "requests":
+            text = "request_id repeats an earlier record"
+        else:
+            text = "request_id and feature repeat an earlier record"
+    return AuditError("%s record %s: %s" % (kind, number, text))
+
+
 def _integer(value, name, minimum):
     if type(value) is not int or value < minimum:
         raise AuditError("%s must be an integer >= %s" % (name, minimum))
@@ -103,7 +128,13 @@ def _rows(path, kind, receipts, max_bytes, max_rows):
 
                 def generate():
                     count = 0
-                    for row in reader:
+                    while True:
+                        try:
+                            row = next(reader, None)
+                        except csv.Error as exc:
+                            raise _record_error(kind, count + 1, exc) from exc
+                        if row is None:
+                            break
                         count += 1
                         if count > max_rows:
                             raise AuditError("%s: row limit exceeded" % kind)
@@ -279,45 +310,65 @@ def audit(
                         version TEXT NOT NULL, PRIMARY KEY(request,feature));
                 """)
                 with _rows(history, "history", receipts, max_bytes, max_rows) as rows:
-                    for version, entity, feature, event, known in rows:
-                        db.execute(
-                            "INSERT INTO history(version,entity,feature,event,known) VALUES(?,?,?,?,?)",
-                            (version, entity, feature, instant(event), instant(known)),
-                        )
+                    for number, row in enumerate(rows, 1):
+                        version, entity, feature, event, known = row
+                        try:
+                            db.execute(
+                                "INSERT INTO history(version,entity,feature,event,known) VALUES(?,?,?,?,?)",
+                                (
+                                    version,
+                                    entity,
+                                    feature,
+                                    _column_instant(event, "event_at"),
+                                    _column_instant(known, "known_at"),
+                                ),
+                            )
+                        except (AuditError, sqlite3.IntegrityError) as exc:
+                            raise _record_error("history", number, exc) from exc
                 with _rows(requests, "requests", receipts, max_bytes, max_rows) as rows:
                     count = 0
                     for request, entity, when in rows:
                         count += 1
-                        if count * len(features) > max_pairs:
-                            raise AuditError("request-feature pair limit exceeded")
-                        db.execute(
-                            "INSERT INTO requests VALUES(?,?,?)",
-                            (request, entity, instant(when)),
-                        )
+                        try:
+                            if count * len(features) > max_pairs:
+                                raise AuditError("request-feature pair limit exceeded")
+                            db.execute(
+                                "INSERT INTO requests VALUES(?,?,?)",
+                                (
+                                    request,
+                                    entity,
+                                    _column_instant(when, "prediction_at"),
+                                ),
+                            )
+                        except (AuditError, sqlite3.IntegrityError) as exc:
+                            raise _record_error("requests", count, exc) from exc
                 if not count:
                     raise AuditError("at least one request is required")
                 requested = set(features)
                 with _rows(
                     selections, "selections", receipts, max_bytes, max_rows
                 ) as rows:
-                    for request, feature, version in rows:
-                        if feature not in requested:
-                            raise AuditError("selection has an unrequested feature")
-                        if not db.execute(
-                            "SELECT 1 FROM requests WHERE id=?", (request,)
-                        ).fetchone():
-                            raise AuditError("selection has an unknown request")
-                        if (
-                            version
-                            and not db.execute(
-                                "SELECT 1 FROM history WHERE version=?", (version,)
-                            ).fetchone()
-                        ):
-                            raise AuditError("selection has an unknown version")
-                        db.execute(
-                            "INSERT INTO selections VALUES(?,?,?)",
-                            (request, feature, version),
-                        )
+                    for number, (request, feature, version) in enumerate(rows, 1):
+                        try:
+                            if feature not in requested:
+                                raise AuditError("selection has an unrequested feature")
+                            if not db.execute(
+                                "SELECT 1 FROM requests WHERE id=?", (request,)
+                            ).fetchone():
+                                raise AuditError("selection has an unknown request")
+                            if (
+                                version
+                                and not db.execute(
+                                    "SELECT 1 FROM history WHERE version=?", (version,)
+                                ).fetchone()
+                            ):
+                                raise AuditError("selection has an unknown version")
+                            db.execute(
+                                "INSERT INTO selections VALUES(?,?,?)",
+                                (request, feature, version),
+                            )
+                        except (AuditError, sqlite3.IntegrityError) as exc:
+                            raise _record_error("selections", number, exc) from exc
                 expected_pairs = count * len(features)
                 if receipts["selections"]["rows"] != expected_pairs:
                     raise AuditError(
