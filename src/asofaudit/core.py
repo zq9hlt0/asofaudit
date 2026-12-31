@@ -105,16 +105,31 @@ class _DigestReader(io.RawIOBase):
         return len(data)
 
 
+def _is_utf8(fields):
+    # Bytes that are not UTF-8 decode to lone surrogates, which cannot be encoded.
+    # Checking per record lets the error say which one.
+    try:
+        "".join(fields).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 @contextmanager
 def _rows(path, kind, receipts, max_bytes, max_rows):
     try:
         with open(path, "rb") as source:
             digest = _DigestReader(source, max_bytes)
             with io.TextIOWrapper(
-                io.BufferedReader(digest), encoding="utf-8-sig", newline=""
+                io.BufferedReader(digest),
+                encoding="utf-8-sig",
+                errors="surrogateescape",
+                newline="",
             ) as text:
                 reader = csv.reader(text, strict=True)
                 header = next(reader, None)
+                if header is not None and not _is_utf8(header):
+                    raise AuditError("%s header: not valid UTF-8" % kind)
                 if (
                     header is None
                     or len(header) != len(set(header))
@@ -138,6 +153,10 @@ def _rows(path, kind, receipts, max_bytes, max_rows):
                         count += 1
                         if count > max_rows:
                             raise AuditError("%s: row limit exceeded" % kind)
+                        if not _is_utf8(row):
+                            raise AuditError(
+                                "%s record %s: not valid UTF-8" % (kind, count)
+                            )
                         if len(row) != len(header):
                             raise AuditError(
                                 "%s record %s: ragged or blank record" % (kind, count)
@@ -152,7 +171,10 @@ def _rows(path, kind, receipts, max_bytes, max_rows):
                                 % (kind, count)
                             )
                         if kind == "selections" and "\x00" in ordered[-1]:
-                            raise AuditError("selections: NUL-containing version_id")
+                            raise AuditError(
+                                "selections record %s: NUL-containing version_id"
+                                % count
+                            )
                         yield ordered
                     receipts[kind] = {
                         "sha256": digest.digest.hexdigest(),

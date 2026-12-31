@@ -18,7 +18,8 @@ class RecordErrorTests(unittest.TestCase):
             paths = []
             for name, text in GOOD.items():
                 path = Path(directory) / (name + ".csv")
-                path.write_text(text + (extra if name == kind else ""))
+                data = text + (extra if name == kind else "")
+                path.write_bytes(data.encode("utf-8", "surrogateescape"))
                 paths.append(path)
             with self.assertRaises(AuditError) as caught:
                 audit(*paths, features=["f"])
@@ -69,12 +70,27 @@ class RecordErrorTests(unittest.TestCase):
                 "r1,secret,\n",
                 "selections record 2: selection has an unrequested",
             ),
+            (
+                "history",
+                "v2,e,\udcff,%s,%s\n" % (t, t),
+                "history record 2: not valid UTF-8",
+            ),
+            ("requests", "r2,\udcc3,%s\n" % t, "requests record 2: not valid UTF-8"),
+            ("selections", "r1,f,\udcff\n", "selections record 2: not valid UTF-8"),
+            ("selections", "r1,f,secret\x00\n", "selections record 2: "),
         ]
         for kind, extra, expected in cases:
             with self.subTest(expected=expected):
                 message = self.message(kind, extra)
                 self.assertTrue(message.startswith(expected), message)
                 self.assertNotIn("secret", message)
+
+    def test_non_utf8_header(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.csv"
+            path.write_bytes(b"version_id,\xff\n")
+            with self.assertRaisesRegex(AuditError, "history header: not valid UTF-8"):
+                audit(path, path, path, features=["f"])
 
 
 if __name__ == "__main__":
